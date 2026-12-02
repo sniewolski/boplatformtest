@@ -1,6 +1,13 @@
 import { useState } from "react";
+import { useServerFn } from "@tanstack/react-start";
+import { useMutation, useQuery } from "@tanstack/react-query";
+import { Download, Loader2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
-import { SECTIONS, SOPS, type SosaQuestion } from "../config/questionBank";
+import { listOwners } from "@/lib/admin.functions";
+import { downloadMarkdown } from "@/lib/download-file";
+import { useIsAdmin } from "@/core/roles/useMyRoles";
+import { QUESTIONS, SCREENING, SECTIONS, SOPS, type SosaQuestion } from "../config/questionBank";
+import { exportSosaToMarkdown, hasAnySosaAnswers, sosaExportFilename } from "../admin/exportSosaToMarkdown";
 import { useSosaOwnerAnswers, useSosaOwnerCurrency, useSosaOwnerSubmission } from "../data/sosaAdmin";
 import { getVisibleQuestions, getVisibleSections } from "../engine/rules";
 import { formatSosaReviewDate, getSosaReviewStatus, sosaReviewStatusLabel } from "../engine/adminReview";
@@ -12,6 +19,27 @@ export function SosaOwnerReview({ ownerId }: { ownerId: string }) {
   const currencyQuery = useSosaOwnerCurrency(ownerId);
   const [mode, setMode] = useState<"section" | "sop">("section");
   const [sopId, setSopId] = useState(SOPS[0]?.id ?? "");
+  const isAdmin = useIsAdmin();
+  // Same query (and cache entry) the review page uses for the owner heading.
+  const list = useServerFn(listOwners);
+  const ownersQuery = useQuery({ queryKey: ["admin", "owners"], queryFn: () => list(), enabled: isAdmin });
+  const exportMut = useMutation({
+    mutationFn: async () => {
+      const exportAnswers = answersQuery.data;
+      if (!exportAnswers || !hasAnySosaAnswers(exportAnswers)) throw new Error("Nothing to export yet.");
+      const profile = ownersQuery.data?.find((o) => o.id === ownerId);
+      if (!profile) throw new Error("Couldn't load this owner's details. Try again.");
+      const owner = { fullName: profile.fullName ?? null, email: profile.email };
+      const md = exportSosaToMarkdown({
+        bank: { sections: SECTIONS, questions: QUESTIONS, screening: SCREENING },
+        answers: exportAnswers,
+        submission: submissionQuery.data ?? null,
+        currency: currencyQuery.data ?? null,
+        owner,
+      });
+      downloadMarkdown(sosaExportFilename(owner), md);
+    },
+  });
   if (answersQuery.isPending || submissionQuery.isPending || currencyQuery.isPending) return <p className="text-sm text-ink-muted">Loading…</p>;
   const error = answersQuery.error ?? submissionQuery.error ?? currencyQuery.error;
   if (error) return <p className="text-sm text-destructive" role="alert">Couldn't load this audit. {error.message}</p>;
@@ -26,6 +54,15 @@ export function SosaOwnerReview({ ownerId }: { ownerId: string }) {
   const readQuestion = (question: SosaQuestion) => <SosaQuestionReadback key={question.id} question={question} answers={answers} submittedAt={submittedAt} currency={currency} />;
 
   return <div className="flex flex-col gap-8">
+    {isAdmin && <div className="flex items-start justify-end gap-4">
+      <div className="flex flex-col items-end gap-1 shrink-0">
+        <Button type="button" variant="outline" size="sm" onClick={() => exportMut.mutate()} disabled={exportMut.isPending}>
+          {exportMut.isPending ? <Loader2 className="size-3.5 animate-spin" aria-hidden /> : <Download className="size-3.5" aria-hidden />}
+          {exportMut.isPending ? "Exporting…" : "Export to MD"}
+        </Button>
+        {exportMut.error && <span className="text-xs text-[var(--red)]">{(exportMut.error as Error).message}</span>}
+      </div>
+    </div>}
     <header className="flex flex-wrap justify-between items-start gap-4">
       <div className="flex flex-col gap-2">
         <h2 className="text-xl text-ink">Sales OS Audit</h2>
